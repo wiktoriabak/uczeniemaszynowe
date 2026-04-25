@@ -1,0 +1,1449 @@
+---
+title: "Uczenie maszynowe - Projekt zaliczeniowy"
+author: "Wiktoria Bąk, Kinga Maciasz"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    df_print: paged
+    code_folding: hide
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(warning = FALSE, message = FALSE)
+```
+
+```{css, echo=FALSE}
+body {
+font-family: "Times New Roman", Times, serif;
+}
+
+p {
+  font-size: 15px;
+  text-align: justify;
+  line-height: 1.6;
+}
+
+h1, h2, h3 {
+  text-align: center;
+}
+```
+<br/>
+
+# Wstęp
+
+Celem pracy jest porównanie wybranych metod uczenia maszynowego zastosowanych w problemie klasyfikacji. W ramach projektu zostaną zbudowane, skalibrowane i wytrenowane trzy modele, których zadaniem będzie prawidłowa ocena typu osobowości człowieka (obserwacji) na podstawie kilku przypisanych mu cech charakteru i stylu bycia (zmiennych). Po wstępnej analizie danych i ewentualnej modyfikacji ich zbioru wykonane zostaną treningi modeli klasyfikacyjnych opierające się na 10-krotnej walidacji krzyżowej zbiorów treningowych, wskutek której dla każdej z metod wyłoniony zostanie najlepszy utworzony model. To za ich pomocą wykonane zostaną predykcje na zbiorach testowych. Przebiegi walidacji oraz finalne predykcje zostaną poddane szczegółowej analizie. Następnie jeden wybrany model ulegnie ocenie interpretowalności w oparciu o narzędzia do tego stworzone.
+
+
+<br/>
+<br/>
+
+# Charakterystyka i wstępna analiza danych
+
+Opracowane w projekcie dane przekrojowe pochodzą z jednego ze zbiorów z serwisu internetowego *Kaggle* (https://www.kaggle.com/datasets/rakeshkapilavai/extrovert-vs-introvert-behavior-data/data; data dostępu: 16.12.2025). Mają one na celu eksplorację i klasyfikację jednostek jako ekstrawertyków lub introwertyków oraz przedstawiają 2900 obserwacji opisanych przez 7 cech (5 numerycznych + 2 kategoryczne) związanych z zachowaniami społecznymi i cechami osobowości. 
+
+<br/>
+
+## Objaśnienie zmiennych
+
+Zmienne numeryczne:
+
+ - *Time_spent_Alone* - liczba godzin dziennie spędzona w samotności (0–11),
+ 
+ - *Social_event_attendance* - częstotliwość uczestnictwa w wydarzeniach towarzyskich (0–10),
+ 
+ - *Going_outside* - częstotliwość wychodzenia na zewnątrz (0–7),
+
+ - *Friends_circle_size* - liczba bliskich znajomych (0–15),
+ 
+ - *Post_frequency* - częstotliwość publikowania postów w mediach społecznościowych (0–10).
+ 
+<br/>
+
+Zmienne kategoryczne:
+
+ - *Stage_fear* - obecność strachu/tremy przed wystąpieniami publicznymi (Yes/No),
+ 
+ - *Drained_after_socializing* - obecność poczucia wyczerpania po kontaktach towarzyskich (Yes/No).
+  
+<br/>
+
+Zmienna docelowa:
+
+ - *Personality* - typ osobowości (Extrovert/Introvert).
+
+<br/>
+
+Podgląd tabeli danych:
+
+```{r, comment="  ", results='asis'}
+
+library(dplyr)
+library(knitr)
+library(tidyr)
+library(summarytools)
+library(ggplot2)
+library(kableExtra)
+library(patchwork)
+library(reshape2)
+library(stats)
+library(caret)
+library(DataExplorer)
+library(kernlab)
+library(pROC)
+library(DALEX)
+
+dane <- read.csv("Bak_Maciasz_dane.csv", sep=",", stringsAsFactors = FALSE, na.strings = c("", "NA"))
+
+num_cols_dane <- c("Time_spent_Alone", "Social_event_attendance", "Going_outside", "Friends_circle_size", "Post_frequency")
+
+dane <- dane %>%
+  mutate(
+    across(all_of(num_cols_dane), as.numeric),
+    across(-all_of(num_cols_dane), as.factor)
+  )
+
+dane
+
+```
+
+<br/>
+<br/>
+
+## Występowanie brakujących wartości
+
+```{r, comment="  ", results='asis', fig.align='center', fig.width=9}
+
+braki <- colSums(is.na(dane))
+braki_df <- data.frame(
+  Zmienna = names(braki),
+  Liczba_brakow = braki
+)
+
+ggplot(braki_df, aes(x = Zmienna, y = Liczba_brakow)) +
+  geom_bar(stat = "identity", fill = "skyblue") +
+  geom_text(aes(label = Liczba_brakow), vjust = -0.5, size = 4) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(
+    title = "Brakujące wartości w danych",
+    x = "Zmienna",
+    y = "Liczba brakujących wartości"
+  )
+
+```
+<br/>
+
+Suma poszczególnych braków:
+
+```{r, comment="  ", results='asis'}
+
+sum(is.na(dane))
+
+```
+
+<br/>
+
+Suma rekordów, w których występuje przynajmniej jeden brak:
+
+```{r, comment="  ", results='asis'}
+
+sum(rowSums(is.na(dane)) > 0)
+
+```
+
+<br/>
+
+Procent wybrakowanych rekordów:
+
+```{r, comment="  ", results='asis'}
+
+sum(rowSums(is.na(dane)) > 0) / nrow(dane) * 100
+
+```
+<br/>
+
+Jak przedstawia wykres słupkowy, w każdej ze zmiennych predykujących występuje przynajmniej 50 braków. Można przyjąć, iż stosunek liczby wybrakowanych obserwacji do liczby wszystkich obserwacji jest relatywnie niewielki przy takiej liczbie rekordów.
+
+<br/>
+<br/>
+
+## Podstawowe statystyki opisowe zmiennych numerycznych
+
+```{r, comment="  ", results='asis'}
+
+num_cols_df <- dane %>%
+  select(all_of(num_cols_dane))
+
+print(descr(num_cols_df, stats = c("min", "med", "max", "mean", "sd", "cv", "skewness", "kurtosis"),
+                  transpose = TRUE))
+
+```
+<br/>
+<br/>
+
+## Rozkłady zmiennych
+
+<br/>
+
+### Zmienne numeryczne
+
+```{r, comment="  ", results='asis', fig.width=9, fig.height=8, fig.align='center'}
+
+par(mfrow = c(2, 3), mar = c(4, 4, 2, 1))
+
+for (col in num_cols_dane) {
+  boxplot(dane[[col]],
+          main = paste("Boxplot:", col),
+          ylab = col,
+          col = "lightblue")
+}
+
+par(mfrow = c(1, 1))
+
+```
+
+```{r, comment="  ", results='asis', fig.width=8, fig.height=8, fig.align='center'}
+
+num_str_long <- dane %>%
+  pivot_longer(cols = all_of(num_cols_dane),
+               names_to = "zmienna",
+               values_to = "wartosc")
+
+ggplot(num_str_long, aes(x = wartosc)) +
+  geom_density(fill = "skyblue", alpha = 0.6) +
+  facet_wrap(~ zmienna, ncol = 1, scales = "free") +
+  theme_minimal() +
+  labs(
+    title = "Rozkłady gęstości zmiennych numerycznych",
+    x = "Wartość",
+    y = "Gęstość"
+  )
+
+```
+
+Wykresy pudełkowe zmiennych numerycznych wskazują na niewystępowanie wartości odstających. Widać także, iż wartości wszystkich cech rozmieszczone są na podobnych skalach. Na wykresach gęstości można zauważyć tendencję do skośności rozkładów w prawą stronę. Większość statystyk opisowych jest potwierdzeniem wniosków możliwych do wyciągnięcia z wykresów - jednak prócz widocznych na boxplotach wartości liczbowych (jak minima, maksima i mediany), a także zależności uzasadniających prawoskośność rozkładów (jak średnie wyższe od median i dodatnie wartości w kolumnie "Skewness"), z tabelki można wyciągnąć informacje o sporych współczynnikach zmienności cech ("CV") oraz platokurtyczności ich rozkładów ("Kurtosis", tutaj - eksces).
+
+<br/>
+
+### Zmienne kategoryczne
+
+```{r, comment="  ", results='asis', fig.width=10, fig.height=8, fig.align='center'}
+
+cat_cols_dane <- names(dane)[sapply(dane, is.factor)]
+
+plot_list <- list()
+
+for (col in cat_cols_dane) {
+  
+  fill_color <- ifelse(col == "Personality", "tomato", "skyblue")
+  
+  p <- ggplot(dane, aes_string(x = col)) +
+    geom_bar(fill = fill_color, color = "black") +
+    geom_text(stat = "count", aes(label = after_stat(count)), 
+              vjust = -0.3, size = 3) +
+    theme_minimal(base_size = 13) +
+    labs(
+      title = paste("Rozkład zmiennej", col),
+      x = " ",
+      y = "Liczba obserwacji"
+    ) +
+    theme(axis.text.x = element_text(angle = 30, hjust = 1))
+  
+  plot_list[[col]] <- p
+}
+
+combined_plot <- wrap_plots(plot_list, ncol = 2)
+
+combined_plot
+
+```
+
+Rozkłady zmiennych kategorycznych wskazują na prawie idealne zbalansowanie danych. Oba predyktory cechuje podobna wysokość słupków dla ich poziomów kategorii (pomijając NA), lecz co najważniejsze, zmienna predykowana wykazuje niewielką różnicę w liczności występowania jednego i drugiego rodzaju targetu. Już na tym etapie można przypuszczać, iż użycie technik resamplingu może okazać się zbędne.
+
+<br/>
+<br/>
+
+## Wykresy wpływu zmiennych na Y
+
+<br/>
+
+### Zmienne numeryczne
+
+```{r, comment="  ", results='asis', fig.width=10, fig.height=14, fig.align='center'}
+
+
+plot_num_vs_y <- function(dane, y_col, num_cols_dane) {
+  
+  plot_list <- list()
+  
+  for (col in num_cols_dane) {
+    
+    p <- ggplot(dane, aes(x = .data[[y_col]], y = .data[[col]], fill = .data[[y_col]])) +
+      geom_boxplot(alpha = 0.7, outlier.alpha = 0.4, width = 0.6) +
+      labs(
+        title = paste(col, "vs", y_col),
+        x = y_col,
+        y = col
+      ) +
+      theme_minimal(base_size = 13) +
+      theme(legend.position = "none")
+    
+    plot_list[[col]] <- p
+  }
+  
+  wrap_plots(plot_list, ncol = 2)
+}
+
+plot_num_vs_y(dane, y_col = "Personality", num_cols_dane)
+
+```
+
+<br/>
+
+### Zmienne kategoryczne
+
+```{r, comment="  ", results='asis', fig.width=6, fig.height=4, fig.align='center'}
+
+plot_cat_vs_y <- function(dane, y_col, cat_cols_dane) {
+  
+  kategoryczne <- setdiff(cat_cols_dane, y_col)
+  
+  for (col in kategoryczne) {
+    
+    df_prop <- dane %>%
+      group_by(.data[[col]]) %>%
+      summarise(
+        prop_extrovert = mean(.data[[y_col]] == "Extrovert", na.rm = TRUE),
+        .groups = "drop"
+      )
+    
+    p_ext <- ggplot(df_prop, aes(x = .data[[col]], y = prop_extrovert)) +
+      geom_col(fill = "steelblue", alpha = 0.8) +
+      geom_text(aes(label = paste0(round(prop_extrovert * 100, 1), "%")), vjust = -0.3, size = 3) +
+      labs(
+        title = paste("P(Y = Extrovert) dla", col),
+        x = col,
+        y = "Prawdopodobieństwo"
+      ) +
+      ylim(0, 1) +
+      theme_minimal()
+    
+    print(p_ext)
+  }
+}
+
+plot_cat_vs_y(dane, y_col = "Personality", cat_cols_dane)
+
+```
+
+Wszystkie z wykresów wpływu wartości predyktorów na zmienną docelową jednoznacznie wskazują na występowanie silnych zależności. W przypadku zmiennych numerycznych można zaobserwować wyraźne zróżnicowanie wykresów pudełkowych złożonych z obserwacji przypisanych do jednej i drugiej grupy docelowej. Zaś na duży wpływ zmiennych kategorycznych wskazują wykresy przedstawiające prawdopodobieństwo występowania danego poziomu cechy, jeżeli przyjmiemy, że jednostka jest ekstrawertykiem, gdzie słupki znacznie różnią się wysokością.
+
+<br/>
+<br/>
+
+# Zależności między zmiennymi
+
+<br/>
+
+## Zmienne numeryczne
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+macierz_korelacji <- cor(num_cols_df, use = "complete.obs", method="spearman")
+
+macierz_korelacji_melt <- melt(macierz_korelacji)
+
+ggplot(macierz_korelacji_melt, aes(x = Var2, y = Var1, fill = value)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = round(value, 2)), color = "black", size = 3) +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0) +
+  labs(x = "", y="", fill = "Korelacja", title = "Macierz korelacji zmiennych numerycznych") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.title = element_text(color = "gray50", size = 12, face = "bold"),
+        legend.text  = element_text(color = "gray50", size = 10),
+        plot.title = element_text(hjust = 0.5, face = "bold", size = 14))
+
+```
+
+<br/>
+
+## Zmienne kategoryczne
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+cramers_v <- function(x, y) {
+  tbl <- table(x, y)
+  chi2 <- chisq.test(tbl, correct = FALSE)$statistic
+  n <- sum(tbl)
+  r <- nrow(tbl)
+  k <- ncol(tbl)
+  V <- sqrt(chi2 / (n * (min(r, k) - 1)))
+  return(as.numeric(V))
+}
+
+cat_cols_df <- dane %>%
+  select(all_of(cat_cols_dane))
+
+
+n3 <- ncol(cat_cols_df)
+cramer_macierz <- matrix(NA, nrow = n3, ncol = n3)
+colnames(cramer_macierz) <- rownames(cramer_macierz) <- colnames(cat_cols_df)
+
+for(i in 1:n3) {
+  for(j in 1:n3) {
+    cramer_macierz[i, j] <- cramers_v(cat_cols_df[[i]], cat_cols_df[[j]])
+  }
+}
+
+cramer_macierz_melt <- melt(cramer_macierz)
+
+ggplot(cramer_macierz_melt, aes(x = Var2, y = Var1, fill = value)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = round(value, 2)), color = "black", size = 3) +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0.5) +
+  labs(x = "", y = "", fill = "Cramér's V", title = "Macierz korelacji zmiennych kategorycznych") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.title = element_text(color = "gray50", size = 12, face = "bold"),
+        legend.text  = element_text(color = "gray50", size = 10),
+        plot.title = element_text(hjust = 0.5, face = "bold", size = 14))
+
+```
+
+Zmienne numeryczne wykazują ze sobą na moduł spore korelacje (0.74-0.78). Zjawisko to może czasami wpływać na interpretowalność modeli, jednak w przypadku zastosowanych później algorytmów (drzewa decyzyjne, las losowy, SVM, KNN) nie stanowi krytycznego problemu dla jakości predykcji. Tym samym na potrzeby tego projektu można je uznać za akceptowalne. Jednak kategoryczne predyktory skorelowane na poziomie 1 mogą świadczyć o zupełnej nieprzydatności jednego z nich w procesie trenowania modeli.
+
+<br/>
+<br/>
+
+## Mapy ciepła zależności zmiennych kategorycznych i numerycznych
+
+```{r, comment="  ", results='asis', fig.width=6, fig.height=4, fig.align='center'}
+
+for (cat in cat_cols_dane) {
+
+  summary_df <- num_str_long %>%
+    group_by(zmienna, .data[[cat]]) %>%
+    summarise(
+      mean_value = mean(wartosc, na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  p <- ggplot(
+    summary_df,
+    aes(
+      x = zmienna,
+      y = .data[[cat]],
+      fill = mean_value
+    )
+  ) +
+    geom_tile(color = "white") +
+    scale_fill_viridis_c(name = "Średnia") +
+    labs(
+      title = paste(
+        "Średnie wartości zmiennych numerycznych\nw zależności od",
+        cat
+      ),
+      x = "Zmienna numeryczna",
+      y = cat
+    ) +
+    theme_minimal() +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1),
+      plot.title = element_text(hjust = 0.5, face = "bold")
+    )
+
+  print(p)
+}
+
+```
+
+Mapy ciepła średnich wartości zmiennych numerycznych wskazują na wyraźne różnice w zachowaniach społecznych w zależności od występowania tremy scenicznej (*Stage_fear*) oraz zmęczenia po kontaktach społecznych (*Drained_after_socialising*). Osoby deklarujące jedno z tych zachowań charakteryzują się mniejszą aktywnością społeczną, na żywo i w internecie, mniejszym kręgiem znajomych oraz większą ilością czasu spędzanego w samotności. Z kolei odwrotny styl bycia wiąże się z wyraźnie bardziej ekstrawertycznym profilem zachowań. Obserwowane wzorce są spójne dla obu zmiennych kategorycznych, wręcz można zauważyć identyczne kolory mapy w wierszach *Yes* i *No* dla obu omawianych predyktorów.
+
+<br/>
+<br/>
+
+# Wnioski z EDA
+
+Podsumowując pierwszą część analizy danych należy zwrócić uwagę na najistotniejsze kwestie:
+
+- Analiza rozkładów zmiennych numerycznych nie wykazała obecności obserwacji odstających, gdyż wszystkie wartości mieszczą się w logicznych, naturalnych zakresach zmiennych. Tym samym nie ma potrzeby dokonywania żadnej korekty w tym aspekcie.
+
+- W zbiorze danych występują poszczególne braki wartości, lecz ilość niepełnych wierszy (423) nie jest przytłaczająca względem ilości wszystkich rekordów (2900). W takim wypadku można rozważyć ich usunięcie zamiast stosowania technik ich uzupełniania. W dodatku, po wstępnym wykonaniu próbnych modeli na danych uzyskanych po usunięciu wybrakowanych rekordów wyniki okazały się na tyle zadowalające, iż wydaje się nie być koniecznym stosowanie dodatkowych technik wypełniania braków w celu ochrony przed utratą cennych informacji.
+
+- Jak już wcześniej wspomniano, wysoka korelacja między dwoma zmiennymi kategorycznymi jest alarmującym sygnałem. W dodatku identyczne mapy ciepła obu tych cech (z pominięciem NA) wskazują na takie same ich zależności ze wszystkimi predyktorami numerycznymi. Tym samym jedna z nich, a dokładnie zmienna *Stage_fear*, zostanie usunięta przed przejściem do kolejnej części projektu.
+
+<br/>
+
+### Eliminacja bezużytecznej zmiennej oraz wybrakowanych rekordów
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+dane <- dane %>%
+  select(-Stage_fear)
+
+dane <- dane %>%
+  mutate(
+    across(where(is.character),
+           ~ ifelse(trimws(.) %in% c("NA", "", " "), NA, .))
+  ) %>%
+  drop_na() %>%
+  mutate(across(where(is.factor), droplevels))
+
+```
+
+### Sprawdzenie zbalansowania danych po usunięciu braków
+
+```{r, comment="  ", results='asis', fig.width=6, fig.height=4, fig.align='center'}
+
+ggplot(dane, aes_string(x = dane$Personality)) +
+    geom_bar(fill = "tomato", color = "black", width = 0.5) +
+    geom_text(stat = "count", aes(label = after_stat(count)), 
+              vjust = -0.3, size = 4) +
+    theme_minimal(base_size = 11) +
+    labs(
+      title = paste("Rozkład zmiennej Personality po modyfikacji datasetu"),
+      x = " ",
+      y = "Liczba obserwacji"
+    )
+
+```
+
+Powyższy wykres świadczy o tym, iż usunięte rekordy nie dotyczyły tylko jednej kategorii osobowości. Po ich eliminacji zbiór można nadal uznać za wystarczająco zbalansowany, by nie zaistniała konieczność zastosowania technik resamplingu. Stosunek liczności jednej klasy do drugiej jest bliski 1:1. Ostateczna liczba obserwacji w zbiorze danych użytym do trenowania algorytmów jest równa 1311+1227=2538.
+
+<br/>
+<br/>
+<br/>
+
+# Modele uczenia maszynowego
+
+W niniejszym rozdziale utworzone zostaną 4 modele uczenia maszynowego w celu wykonania klasyfikacji z użyciem opisanych wcześniej danych. Przed implementacją metod, na które postawiono w tym projekcie, warto pokrótce przypomnieć, na czym polega każda z nich oraz przybliżyć nieco właściwości użytych w tym procesie funkcji.
+
+<br/>
+
+### Drzewo Decyzyjne - Decision Tree
+
+Drzewa decyzyjne to jeden z podstawowych algorytmów uczenia maszynowego stosowany w zadaniach klasyfikacji i regresji. Ich działanie polega na stopniowym dzieleniu zbioru danych na coraz bardziej jednorodne grupy na podstawie wartości zmiennych, zgodnie z wybranym kryterium jakości podziału (entropia/indeks Giniego). Struktura takiego drzewa składa się przede wszystkim z korzenia, węzłów i liści, gdzie każdy węzeł reprezentuje warunek podziału, liście odpowiadają końcowym węzłom modelu - niepodlegającym już dalszym rozłamom - a korzeniem nazywany jest pierwszy węzeł decyzyjny. Proces uczenia trwa do momentu, gdy dalsze podziały przestają wystarczająco poprawiać jakość predykcji lub zostanie spełniony uprzednio ustalony warunek stopu, ewentualnie, gdy nie ma już czego dalej dzielić.
+
+W niniejszej pracy algorytm *Decision Tree* zostanie zbudowany za pomocą funkcji *train()* (z argumentem *method = "rpart"*) pochodzącej z biblioteki *caret*. Jako kryterium podziału w węzłach zastosowano indeks Giniego (ustawienie domyślne), a parametrem strojonym za pomocą siatki jest *cp* (complexity parameter), który wybiera minimalną poprawę, jaka musi nastąpić, aby rozwijać dalej daną gałąź, tym samym zapobiega on nadmiernemu rozrastaniu się gałęzi drzewa wtedy, kiedy nie przynosi to wymiernego zysku informacji - im mniejsze *cp*, tym drzewo bardziej może się rozrosnąć, lecz może prowadzić to do zbyt dokładnego dopasowania do danych ze zbioru treningowego.
+
+<br/>
+
+### Las Losowy - Random Forest
+
+Las losowy jest metodą uczenia maszynowego stanowiącą rozszerzenie drzew decyzyjnych, zaprojektowaną w celu ograniczenia ich podatności na przeuczenie i niestabilność. Model składa się z wielu drzew budowanych na losowych próbkach danych (bootstrap), przy czym dodatkowo na każdym etapie podziału rozważany jest jedynie losowy podzbiór cech - jest to kluczowy element tej metody, odróżniający ją od zwykłego baggingu. Taka losowość zmniejsza współzależności między poszczególnymi drzewami w lesie i tym samym poprawia zdolność uogólniania modelu. Wynik końcowy uzyskiwany jest poprzez głosowanie większościowe w klasyfikacji lub uśrednianie predykcji w regresji. Lasy losowe cechują się wysoką skutecznością, dobrą stabilnością oraz raczej niewielką wrażliwością na dobór hiperparametrów, co czyni je jedną z najczęściej stosowanych metod w praktyce.
+
+Stosując implementacje algorytmu *Random Forest* za pomocą innych funkcji, można kontrolować kilka hiperparametrów odpowiedzialnych za przebieg treningu, natomiast użycie *caret::train()* (z argumentem *method = "rf"*) pozwala na własną modyfikacje jedynie *mtry*, odpowiadającego za liczbę zmiennych losowo rozważanych przy każdym podziale, których to ograniczenie zapewnia większą różnorodność a zarazem mniejszą korelację pomiędzy budowanymi drzewami. Najczęstsza jego wartość wynosi pierwiastek kwadratowy z liczby zmiennych w zbiorze danych, jednak tutaj także można posłużyć się siatką, z pomocą której model w procesie walidacji sam wybierze najkorzystniejszą z podanych w niej miar. Liczba drzew (*ntree*) wybrana do zbudowania każdego lasu jest stała i wynosi 800.
+
+<br/>
+
+### kNN - Metoda k Najbliższych Sąsiadów
+
+Metoda *k-Nearest Neighbors* jest prostym i intuicyjnym algorytmem uczenia maszynowego wykorzystywanym w zadaniach klasyfikacji oraz regresji. Jej działanie polega na porównywaniu nowej obserwacji z danymi treningowymi zapisanymi w przestrzeni cech poprzez obliczanie między nimi odległości (domyślnie euklidesowych) i na tej podstawie przypisaniu nowej obserwacji klasy najbardziej podobnych do niej przypadków. Algorytm ten nie posiada klasycznego etapu uczenia modelu – w "treningu" nie odbywa się budowa żadnej reguły decyzyjnej, a właściwa „nauka” sprowadza się do wyboru optymalnego parametru k. Z tego względu metoda ta określana jest jako algorytm leniwy (lazy learning), w przeciwieństwie do inny opisanych powyżej i poniżej, które w trakcie treningu konstruują uogólniony model decyzyjny. Ze względu na oparcie działania na miarach odległości, kNN wymaga wcześniejszego przekształcenia zmiennych do postaci numerycznej (tutaj odpowiada za to one-hot encoding) oraz ich przeskalowania. Jego skuteczność zależy zarówno od doboru k, jak i od struktury danych. Cechuje się mniejszą interpretowalnością i, co ważne, dłuższym czasem wykonywania, gdyż w czasie każdej predykcji odległości liczone są na nowo.
+
+Na implementację owej metody również pozwala funkcja *train()* (argument *method = "knn"*) z pakietu *caret*, a hiperparametrem wybieranym z siatki jest rzecz jasna *k*, czyli ilość branych pod uwagę sąsiadów podczas obliczania odległości od badanej obserwacji. Budując grid zdecydowano się na uwzględnienie jedynie nieparzystych liczb, by uprościć etap głosowania odbywający się w przypadku klasyfikacji. 
+
+<br/>
+
+### SVM - Maszyna Wektorów Nośnych
+
+*Support Vector Machine* jest zaawansowaną metodą uczenia maszynowego stosowaną głównie w zadaniach klasyfikacji, ale również regresji. Jej celem jest wyznaczenie granicy decyzyjnej w postaci hiperpłaszczyzny, która możliwie najlepiej rozdziela obserwacje należące do różnych klas, przy jednoczesnej maksymalizacji marginesu, czyli odległości między tą granicą a najbliższymi punktami danych. Punkty leżące najbliżej granicy decyzyjnej, określane jako wektory nośne, mają kluczowy wpływ na kształt modelu i jego zdolność uogólniania. Istotnym elementem działania SVM jest również wykorzystanie funkcji jądra, które pozwalają na przekształcenie danych do przestrzeni o wyższym wymiarze, co umożliwia separację także wtedy, gdy w przestrzeni cech dane nie są liniowo rozdzielne. W przeciwieństwie do metod opartych na drzewach decyzyjnych, a podobnie do kNN, SVM wymaga wcześniejszego przekodowania cech kategorycznych oraz przeskalowania wszystkich zmiennych. Jest też wrażliwa na dobór hiperparametrów. Jednocześnie metoda ta charakteryzuje się dobrą skutecznością predykcyjną i zdolnością do tworzenia stabilnych, dobrze uogólniających modeli, co czyni ją popularnym wyborem.
+
+SVM jest jedynym algorytmem w tym projekcie, którego implementacja za pomocą *caret::train()* (z argumentem *method = "svmPoly"*) pozwala na ustalenie siatki dla trzech parametrów. Pierwszy z nich to *degree*, który określa stopień wielomianu, co umożliwia tworzenie bardziej skomplikowanych granic decyzyjnych. Kolejny, *scale*, regulujący wpływ pojedynczych obserwacji - duża jego wartość powoduje, że wpływ jest lokalny, a granica decyzyjna może być “poszarpana”, natomiast mała daje granicę bardziej wygładzoną. Ostatnim jest *C*, parametr regularyzacyjny, który kontroluje kompromis pomiędzy maksymalizacją marginesu a minimalizacją błędów klasyfikacji. Ich kombinacja musi zostać tak dobrana, by nie wystąpiło przeuczenie, a tym samym wyniki były możliwie najbardziej satysfakcjonujące. Stałą cechą algorytmu znudowanego na potrzeby tego projektu jest rodzaj stosowanego jądra - zdecydowano się na jądro *polynomial*, ponieważ dzięki wielomianowej kombinacji cech granica może przybrać postać krzywej o dowolnym stopniu złożoności i lepiej dopasować się do danych niż w postaci liniowej, a w dodatku pozwala pokazać wpływ więcej niż jednego parametru na predykcje.
+
+<br/>
+
+### Walidacja krzyżowa
+
+Walidacja krzyżowa to technika służąca do rzetelnej oceny działania modelu uczenia maszynowego. W przypadku wariantu dziesięciokrotnego (*10-fold cross-validation*) polega ona na podzieleniu zbioru treningowego danych na dziesięć podobnych pod względem liczności części. Następnie model jest uczony dziesięć razy - za każdym razem wykorzystuje dziewięć takich foldów jako zbiór treningowy, a pozostały jako zbiór testowy. Ostateczna ocena modelu powstaje poprzez uśrednienie wyników uzyskanych we wszystkich powtórzeniach. Dzięki takiemu podejściu każda obserwacja jest raz użyta do testowania modelu, a wielokrotnie do jego uczenia, co pozwala lepiej ocenić, jak model poradzi sobie z nieznanymi danymi. Metoda ta zmniejsza wpływ przypadkowego podziału danych na wynik analizy i jest szczególnie przydatna przy pracy z niezbyt dużymi zbiorami danych.
+
+<br/>
+<br/>
+
+### Zdefiniowanie funkcji pomocniczych
+
+Przed właściwym etapem trenowania modeli utworzono funkcje pomocnicze, których celem jest ujednolicenie sposobu oceny jakości modeli oraz zapewnienie porównywalności uzyskiwanych wyników. Dzięki temu wszystkie analizowane algorytmy będą oceniane według tych samych kryteriów, niezależnie od ich wewnętrznej specyfiki.
+
+Funkcja *mySummary* odpowiada za obliczanie wybranych miar jakości predykcji na podstawie wyników uzyskanych w procesie walidacji krzyżowej. W jej wnętrzu wyznaczana jest krzywa ROC oraz pole pod krzywą (AUC), które stanowią miary zdolności modelu do rozróżniania klas. Dodatkowo tworzona jest macierz pomyłek, na podstawie której obliczane są klasyczne miary jakości klasyfikacji, takie jak dokładność, czułość, swoistość oraz miara F1. Zastosowanie *tryCatch* pozwala zabezpieczyć obliczenia przed błędami, które mogłyby wystąpić w przypadku niepoprawnych predykcji prawdopodobieństw. Konstrukcja *error = function(e) NA* obsługuje ewentualne błędy - w przypadku jego wystąpienia zwraca wartość NA, zapobiegając przerwaniu dalszego wykonania programu.
+
+Zdefiniowany obiekt *trainControl* określa natomiast sposób trenowania i oceny modeli w ramach funkcji *train*. Ustawienie metody *cv* z liczbą podziałów równą 10 oznacza zastosowanie opisanej wcześniej dziesięciokrotnej walidacji krzyżowej. Włączenie obliczania prawdopodobieństw klas (classProbs = TRUE) umożliwia wykorzystanie miar opartych na krzywej ROC, natomiast przekazanie własnej funkcji podsumowującej (summaryFunction = mySummary) sprawia, że każdy model oceniany jest według wcześniej zdefiniowanego zestawu miar.
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+mySummary <- function(data, lev = NULL, model = NULL) {
+  
+  roc_val <- tryCatch({
+    roc_obj <- roc(
+      response  = data$obs,
+      predictor = data$Extrovert,
+      levels    = rev(lev)
+    )
+    as.numeric(auc(roc_obj))
+  }, error = function(e) NA)
+  
+  cm <- confusionMatrix(data$pred, data$obs, positive = "Extrovert")
+  
+  precision <- cm$byClass["Precision"]
+  recall    <- cm$byClass["Sensitivity"]
+  f1 <- ifelse(
+    (precision + recall) > 0,
+    2 * precision * recall / (precision + recall),
+    NA
+  )
+  
+  c(
+    ROC = roc_val,
+    Accuracy = cm$overall["Accuracy"],
+    Sensitivity = cm$byClass["Sensitivity"],
+    Specificity = cm$byClass["Specificity"],
+    F1 = f1
+  )
+}
+
+control <- trainControl(
+  method = "cv",
+  number = 10,
+  classProbs = TRUE,
+  savePredictions = "final",
+  summaryFunction = mySummary,
+  verboseIter = FALSE
+)
+
+```
+
+<br/>
+
+### Ustalenie siatek parametrów
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+cp_grid <- expand.grid(
+  cp = c(0.0005, 0.001, 0.005, 0.01, 0.05)
+)
+
+rf_grid <- expand.grid(
+  mtry = 1:4
+)
+
+knn_grid <- expand.grid(
+  k = c(1, 3, 9, 15, 23, 29, 35, 43, 49)
+)
+
+svm_grid <- expand.grid(
+  degree = c(2, 3, 4),
+  scale = c(0.005, 0.01, 0.05, 0.2, 0.3),
+  C = c(0.1, 0.5, 1, 5, 20)
+)
+
+
+
+kable(
+  data.frame(Parametr = "cp", Wartosci = paste(cp_grid$cp, collapse = ", ")),
+  caption = "Zakres przeszukiwanych wartości parametru cp (drzewo decyzyjne)"
+) %>%
+  kable_styling(full_width = FALSE)
+
+
+kable(
+  data.frame(Parametr = "mtry", Wartosci = paste(rf_grid$mtry, collapse = ", ")),
+  caption = "Zakres przeszukiwanych wartości parametru mtry (Random Forest)"
+) %>%
+  kable_styling(full_width = FALSE)
+
+kable(
+  knn_tab <- data.frame(Parametr = "k", Wartosci = paste(knn_grid$k, collapse = ", ")),
+  caption = "Zakres przeszukiwanych wartości parametru k (KNN)"
+) %>%
+  kable_styling(full_width = FALSE)
+
+svm_tab <- data.frame(
+  Parametr = c("degree", "scale", "C"),
+  Wartosci = c(
+    paste(unique(svm_grid$degree), collapse = ", "),
+    paste(unique(svm_grid$scale),  collapse = ", "),
+    paste(unique(svm_grid$C),      collapse = ", ")
+  )
+)
+
+kable(
+  svm_tab,
+  caption = "Zakres przeszukiwanych hiperparametrów dla SVM z jądrem wielomianowym"
+) %>%
+  kable_styling(full_width = FALSE)
+
+```
+
+<br/>
+<br/>
+
+### Podziały danych i treningi
+
+Warto wspomnieć, iż w niniejszym projekcie postanowiono wprowadzić dodatkowe urozmaicenie poprzez każdorazowy podział oryginalnych danych na zbiór testowy i treningowy oraz ustawienie nowych ziaren generatora przed kolejnymi implementacjami modeli. Jednym z zadań użytej w procesie trenowania walidacji krzyżowej jest zadbanie o zmniejszenie wpływu samego podziału danych na skuteczność modelu, więc nie powinno to spowodować żadnego rodzaju zaburzeń. Każdy podział na dwa zbiory (70:30) odbywa się za pomocą funkcji *createDataPartition*, która dba o zachowanie proporcji klas *Introvert* i *Extravert* w obu grupach. 
+
+W każdym przypadku kryterium optymalizacji stanowi średnia wartość AUC-ROC obliczona ze zbiorów walidacyjnych. Wybór tej metryki jako kryterium pozwala na ocenę zdolności modeli do separacji klas niezależnie od progu decyzyjnego.
+
+```{r, comment="  ", results='asis', results='hide', fig.width=8, fig.align='center'}
+
+# Drzewo decyzyjne:
+
+set.seed(111)
+
+train_index1 <- createDataPartition(dane$Personality, p = 0.7, list = FALSE)
+train_data1 <- dane[train_index1, ]
+test_data1  <- dane[-train_index1, ]
+
+train_data1$Personality <- factor(train_data1$Personality,
+                                 levels = c("Introvert", "Extrovert"))
+test_data1$Personality <- factor(test_data1$Personality,
+                                levels = c("Introvert", "Extrovert"))
+
+model_tree <- train(
+  Personality ~ .,
+  data = train_data1,
+  method = "rpart",
+  trControl = control,
+  tuneGrid = cp_grid,
+  metric = "ROC"
+)
+
+
+# Las losowy:
+
+set.seed(222)
+
+train_index2 <- createDataPartition(dane$Personality, p = 0.7, list = FALSE)
+train_data2 <- dane[train_index2, ]
+test_data2  <- dane[-train_index2, ]
+
+train_data2$Personality <- factor(train_data2$Personality,
+                                 levels = c("Introvert", "Extrovert"))
+test_data2$Personality <- factor(test_data2$Personality,
+                                levels = c("Introvert", "Extrovert"))
+
+model_rf <- train(
+  Personality ~ .,
+  data = train_data2,
+  method = "rf",
+  trControl = control,
+  tuneGrid = rf_grid,
+  metric = "ROC",
+  ntree = 800
+)
+
+
+# KNN:
+
+set.seed(333)
+
+train_index3 <- createDataPartition(dane$Personality, p = 0.7, list = FALSE)
+train_data3 <- dane[train_index3, ]
+test_data3  <- dane[-train_index3, ]
+
+train_data3$Personality <- factor(train_data3$Personality,
+                                 levels = c("Introvert", "Extrovert"))
+test_data3$Personality <- factor(test_data3$Personality,
+                                levels = c("Introvert", "Extrovert"))
+
+# one-hot encoding:
+
+dummies3 <- dummyVars(
+  Personality ~ .,
+  data = train_data3,
+  fullRank = TRUE
+)
+
+train_x3 <- predict(dummies3, train_data3)
+test_x3 <- predict(dummies3, test_data3)
+
+train_y3 <- train_data3$Personality
+test_y3  <- test_data3$Personality
+
+# skalowanie:
+
+preproc3 <- preProcess(
+  train_x3,
+  method = c("center", "scale")
+)
+
+train_x_scaled3 <- predict(preproc3, train_x3)
+test_x_scaled3 <- predict(preproc3, test_x3)
+
+
+train_knn <- data.frame(
+  Personality = train_y3,
+  train_x_scaled3
+)
+
+test_knn <- data.frame(
+  Personality = test_y3,
+  test_x_scaled3
+)
+
+model_knn <- train(
+  Personality ~ .,
+  data = train_knn,
+  method = "knn",
+  trControl = control,
+  tuneGrid = knn_grid,
+  metric = "ROC"
+)
+
+
+# SVM:
+
+set.seed(444)
+
+train_index4 <- createDataPartition(dane$Personality, p = 0.7, list = FALSE)
+train_data4 <- dane[train_index4, ]
+test_data4 <- dane[-train_index4, ]
+
+train_data4$Personality <- factor(train_data4$Personality,
+                                 levels = c("Introvert", "Extrovert"))
+test_data4$Personality <- factor(test_data4$Personality,
+                                levels = c("Introvert", "Extrovert"))
+
+# one-hot encoding:
+
+dummies4 <- dummyVars(
+  Personality ~ .,
+  data = train_data4,
+  fullRank = TRUE
+)
+
+train_x4 <- predict(dummies4, train_data4)
+test_x4 <- predict(dummies4, test_data4)
+
+train_y4 <- train_data4$Personality
+test_y4 <- test_data4$Personality
+
+# skalowanie:
+
+preproc4 <- preProcess(
+  train_x4,
+  method = c("center", "scale")
+)
+
+train_x_scaled4 <- predict(preproc4, train_x4)
+test_x_scaled4 <- predict(preproc4, test_x4)
+
+
+train_svm <- data.frame(
+  Personality = train_y4,
+  train_x_scaled4
+)
+
+test_svm <- data.frame(
+  Personality = test_y4,
+  test_x_scaled4
+)
+
+model_svm <- train(
+  Personality ~ .,
+  data = train_svm,
+  method = "svmPoly",
+  trControl = control,
+  tuneGrid = svm_grid,
+  metric = "ROC"
+)
+
+```
+
+<br/>
+<br/>
+
+## Parametry najlepszych modeli
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+kable(model_tree$bestTune, caption = "Najlepsze parametry – Drzewo decyzyjne")
+kable(model_rf$bestTune, caption = "Najlepsze parametry – Random Forest")
+kable(model_knn$bestTune, caption = "Najlepsze parametry – kNN")
+kable(model_svm$bestTune, caption = "Najlepsze parametry – SVM")
+
+```
+
+<br/>
+<br/>
+
+### Wykres najlepszego drzewa decyzyjnego
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+library(rpart.plot)
+rpart.plot(model_tree$finalModel)
+
+```
+
+Najskuteczniejszym drzewem decyzyjnym pod względem ogólnego dopasowania modelu (*metric = "ROC"*) okazało się być drzewo o minimalnej złożoności - zawierające tylko jeden węzeł decyzyjny. Już na podstawie jednej zmiennej, czyli po samym rozpoznaniu, czy daną jednostkę cechuje uczucie wyczerpania po kontaktach towarzyskich, system potrafi z dużą pewnością określić jej typ osobowości. Świadczy to jednoznacznie o dużej mocy tej cechy. Z wizualizacji wynika, że w przypadku obserwacji, które nie odczuwają wspomnianego wyczerpania, model przypisuje klasę *Extrovert* z prawdopodobieństwem 94%. Co ciekawe, do każdego z obu liści trafia po takim podziale po 50% wszystkich obserwacji ze zbioru danych.
+
+<br/>
+<br/>
+
+## Zestawienie wyników walidacji krzyżowej wszystkich modeli
+
+Poniższa tabela obrazuje wartości metryk obliczanych w procesie kroswalidacji. Każda z nich jest uśrednieniem wyników z predykcji na 10 foldach dla modelu o danej kombinacji parametrów. Jak można zauważyć, wybór najlepszego *Drzewa Decyzyjnego* opierał się na porównaniu tylko 5 różnych modeli, a najlepszego modelu *SVM* - na porównaniu aż 75. 
+
+W procesie walidacji krzyżowej każda kombinacja parametrów modelu jest wielokrotnie trenowana na różnych podziałach danych, a następnie oceniana poprzez uśrednienie wartości metryk jakości. Metryki oparte na macierzy pomyłek (takie jak *Accuracy*, *Sensitivity*, *Specificity* czy *F1-score*) są obliczane dla jednego ustalonego progu klasyfikacji (0.5), co może prowadzić do sytuacji, w której różne konfiguracje modelu dają identyczne wartości tych metryk, mimo że różnią się rozkładem przewidywanych prawdopodobieństw - widać to w niektórych wierszach poniższej tabeli. Z kolei miara *AUC-ROC* uwzględnia zachowanie modelu dla wszystkich możliwych progów decyzyjnych, dzięki czemu jest wrażliwa na różnice w jakości rankingu obserwacji i może zmieniać się nawet wtedy, gdy pozostałe metryki pozostają stałe. Z tego względu *AUC-ROC* stanowi bardziej informatywną miarę do strojenia hiperparametrów modeli klasyfikacyjnych.
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+results_all <- resamples(
+  list(
+    Drzewo = model_tree,
+    LasLosowy = model_rf,
+    KNN = model_knn,
+    SVM = model_svm
+  )
+)
+
+
+train_models <- list(
+  tree = model_tree,
+  rf   = model_rf,
+  knn  = model_knn,
+  svm  = model_svm
+)
+
+train_results_df <- data.frame()
+
+for (model_name in names(train_models)) {
+  
+  model_obj <- train_models[[model_name]]
+  
+  tmp <- model_obj$results %>%
+    mutate(Model = model_name) %>%
+    select(Model, everything())
+  
+  train_results_df <- bind_rows(train_results_df, tmp)
+}
+
+train_results_df <- train_results_df %>%
+  rename(
+    AUC_ROC = ROC,
+    Accuracy = Accuracy.Accuracy,
+    Sensitivity = Sensitivity.Sensitivity,
+    Specificity = Specificity.Specificity,
+    F1 = F1.Precision
+  )
+
+metrics <- c("AUC_ROC","Accuracy","Sensitivity","Specificity","F1")
+
+train_results_df <- train_results_df %>%
+  select(
+    Model,
+    any_of(c("cp", "mtry", "k", "degree", "scale", "C")),
+    all_of(metrics)
+  )
+
+train_results_df
+
+
+p <- bwplot(results_all)
+
+new_metric_names <- c(
+  "Accuracy",
+  "F1-score",
+  "AUC_ROC",
+  "Sensitivity",
+  "Specificity"
+)
+
+p_clean <- update(
+  p,
+  strip = strip.custom(
+    factor.levels = new_metric_names
+  )
+)
+
+print(p_clean)
+
+```
+
+
+Wykresy pudełkowe przedstawiają rozkłady wartości metryk jakości uzyskanych w kolejnych foldach walidacji krzyżowej dla najlepszych konfiguracji parametrów każdego z czterech modeli, umożliwiając porównanie stabilności i skuteczności poszczególnych algorytmów. Każdy boxplot pokazuje zmienność wyników danej metryki pomiędzy foldami, a punkt wewnątrz pudełka wskazuje na medianę wartości danej metryki.
+
+Z porównania wynika, że *SVM* osiąga najwyższe wyniki dla większości metryk, za to *Las Losowy* charakteryzuje największa stabliność, choć w porównaniu do *SVM* lekko zostaje za nim na przestrzeni każdej z miar. *Drzewo Decyzyjne* wydaje się wypadać najgorzej, zarazem pod względem maksymalnych i średnich wartości, jak i pod względem stabilności na przestrzeni całej walidacji - dobrze widać to patrząc na pudełko specyficzności czy nawet AUC. *KNN* również nie przoduje w kwestii stabilności, lecz mediany jego wyników są najbardziej podobne do median wyników *Lasu Losowego*. 
+
+Podsumowując, z wykresu można wywnioskować, że algorytmy bardziej złożone (*SVM*, *Random Forest*) generalizują lepiej i stabilniej w porównaniu do prostego *Drzewa Decyzyjnego*, a *kNN* jak na swoją prostotę radzi sobie całkiem satysfakcjonująco. Nie sposób jednak przejść obojętnie obok liczb, jakie generują stworzone modele - wygląda na to, że wszystkie mediany miar jakości modeli osiągają w procesie walidacji wartości powyżej 0.90, co świadczy o ich bardzo dobrej skuteczności na opracowywanym tutaj zbiorze danych.
+
+<br/>
+<br/>
+
+## Wykresy zależności wartości metryk od zmiany parametrów
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+metrics <- c(
+  "AUC_ROC",
+  "Accuracy",
+  "Sensitivity",
+  "Specificity",
+  "F1"
+)
+
+train_results_clean <- train_results_df %>%
+  select(
+    Model,
+    all_of(metrics),
+    cp, mtry, k, degree, scale, C
+  )
+
+
+plot_metrics_vs_param <- function(data, model_name, param_name) {
+  
+  df_model <- data %>%
+    filter(Model == model_name, !is.na(.data[[param_name]]))
+  
+  df_summary <- df_model %>%
+    group_by(.data[[param_name]]) %>%
+    summarise(
+      across(all_of(metrics), mean, na.rm = TRUE),
+      .groups = "drop"
+    )
+  
+  df_long <- df_summary %>%
+    pivot_longer(
+      cols = all_of(metrics),
+      names_to = "Metric",
+      values_to = "Value"
+    )
+  
+  ggplot(df_long,
+         aes(
+           x = .data[[param_name]],
+           y = Value,
+           color = Metric
+         )) +
+    geom_line(linewidth = 1) +
+    geom_point(size = 2) +
+    theme_minimal(base_size = 13) +
+    labs(
+      title = paste(
+        "Zależność metryk od parametru",
+        param_name,
+        "\nModel:", model_name
+      ),
+      x = param_name,
+      y = "Średnia wartość metryki",
+      color = "Metryka"
+    )
+}
+
+
+plot_metrics_vs_param(
+  train_results_clean,
+  model_name = "tree",
+  param_name = "cp"
+)
+
+```
+
+Zmiana parametru *cp* ma minimalny wpływ na wszystkie metryki. Już dla bardzo małych wartości *cp* model osiąga stabilne wyniki, co wskazuje, że struktura drzewa szybko się ustala i dalsze zwiększanie wartości nie wpływa na jakość predykcji. Można za to domyślać się, że próby zmniejszania *cp* mogłyby powodować tzw. overfitting.
+
+<br/>
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+plot_metrics_vs_param(
+  train_results_clean,
+  model_name = "rf",
+  param_name = "mtry"
+)
+
+```
+
+Parametr *mtry* wykazuje wpływ na wszystkie metryki. Najlepsze wyniki (*AUC*, *Accuracy*, *F1*, *Specificity*) osiągane są dla *mtry* = 2. Zbyt duża liczba zmiennych rozważanych w podziale pogarsza wyniki, co sugeruje wzrost korelacji między drzewami i spadek zdolności generalizacji.
+
+<br/>
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+plot_metrics_vs_param(
+  train_results_clean,
+  model_name = "knn",
+  param_name = "k"
+)
+
+```
+
+Wpływ parametru *k* jest podobny dla wszystkich miar jakości. Widać strome wzrosty przy zwiększaniu *k* od 1 do 9, ale dalej następuje już coraz to mocniejsze spłaszczenie krzywych aż wreszcie ich całkowita stabilizacja.
+
+<br/>
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+plot_metrics_vs_param(
+  train_results_clean,
+  model_name = "svm",
+  param_name = "degree"
+)
+
+```
+
+Parametr *degree*, jak już było wspomniane, określa stopień wielomianu granicy decyzyjnej. Wnioski wynikające z wykresu pokrywają się z intuicją, iż zwiększenie wartości tego parametru z 2 do 4 poprawi dopasowanie modelu. Wyższe cyfry nie zostały uwzględnione w siatce, ponieważ większe niż 4 wartości *degree* przy tak prostych danych mogłyby prowadzić do przeuczenia.
+
+<br/>
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+plot_metrics_vs_param(
+  train_results_clean,
+  model_name = "svm",
+  param_name = "scale"
+)
+
+```
+
+Wzrost parametru *scale* do pewnego momentu poprawia *AUC-ROC*, po czym wszystkie metryki stabilizują się. Oznacza to, że odpowiednie skalowanie cech jest kluczowe dla separowalności klas, natomiast dalsze zwiększanie *scale* nie zmienia już położenia granicy decyzyjnej w istotny sposób.
+
+<br/>
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+plot_metrics_vs_param(
+  train_results_clean,
+  model_name = "svm",
+  param_name = "C"
+)
+
+```
+
+Zwiększanie parametru *C* prowadzi do lepszej separacji klas (wzrost *AUC-ROC*), ale pozostałe metryki pozostają stabilne. Wynika to z faktu, że większe *C* pozwala na bardziej złożoną granicę decyzyjną, która poprawia ranking obserwacji, lecz nie zmienia znacząco liczby poprawnych klasyfikacji, na podstawie której obliczane są wszystkie miary prócz AUC.
+
+<br/>
+<br/>
+
+## Krzywe ROC najlepszych modeli
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+prob_tree <- predict(model_tree, newdata = test_data1, type = "prob")[, "Extrovert"]
+
+prob_rf <- predict(model_rf, newdata = test_data2, type = "prob")[, "Extrovert"]
+
+prob_knn <- predict(model_knn, newdata = test_knn, type = "prob")[, "Extrovert"]
+
+prob_svm <- predict(model_svm, newdata = test_svm, type = "prob")[, "Extrovert"]
+
+
+
+roc_tree <- roc(test_data1$Personality, prob_tree,
+                levels = c("Introvert", "Extrovert"))
+
+roc_rf <- roc(test_data2$Personality, prob_rf,
+              levels = c("Introvert", "Extrovert"))
+
+roc_knn <- roc(test_knn$Personality, prob_knn,
+               levels = c("Introvert", "Extrovert"))
+
+roc_svm <- roc(test_svm$Personality, prob_svm,
+               levels = c("Introvert", "Extrovert"))
+
+
+plot(
+  roc_tree,
+  col = "#1b9e77",
+  lwd = 2,
+  main = "Krzywe ROC – najlepsze modele (zbiór testowy)"
+)
+
+plot(roc_rf,  col = "#d95f02", lwd = 2, add = TRUE)
+plot(roc_knn, col = "#7570b3", lwd = 2, add = TRUE)
+plot(roc_svm, col = "#e7298a", lwd = 2, add = TRUE)
+
+legend(
+  "bottomright",
+  legend = c(
+    paste0("Drzewo (AUC = ", round(auc(roc_tree), 3), ")"),
+    paste0("Random Forest (AUC = ", round(auc(roc_rf), 3), ")"),
+    paste0("KNN (AUC = ", round(auc(roc_knn), 3), ")"),
+    paste0("SVM (AUC = ", round(auc(roc_svm), 3), ")")
+  ),
+  col = c("#1b9e77", "#d95f02", "#7570b3", "#e7298a"),
+  lwd = 2,
+  cex = 0.9
+)
+
+```
+
+Powyżej widnieje standardowy wykres ROC dla 4 najlepszych modeli (po jednym z każdego typu) na zbiorze testowym, z AUC w legendzie. Wszystkie modele osiągają wysokie wartości AUC (>0.93), co potwierdza wysoką zdolność dyskryminacyjną. Najlepsze wyniki uzyskał model *KNN* (AUC = 0.958), nieznacznie wyprzedzając *Random Forest*. Widać jednak, że różnice między różnymi metodami są nieznaczne.
+
+<br/>
+<br/>
+
+## Predykcje na zbiorach treningowych i testowych
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+train_pred_tree <- predict(model_tree, newdata = train_data1)
+test_pred_tree <- predict(model_tree, newdata = test_data1)
+
+train_pred_rf <- predict(model_rf, newdata = train_data2)
+test_pred_rf <- predict(model_rf, newdata = test_data2)
+
+train_pred_knn <- predict(model_knn, newdata = train_knn)
+test_pred_knn <- predict(model_knn, newdata = test_knn)
+
+train_pred_svm <- predict(model_svm, newdata = train_svm)
+test_pred_svm <- predict(model_svm, newdata = test_svm)
+
+```
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+cm_legend <- matrix(
+  c("TN", "FP",
+    "FN", "TP"),
+  nrow = 2,
+  byrow = TRUE,
+  dimnames = list(
+    "Predicted" = c("Predicted Introvert", "Predicted Extrovert"),
+    "Actual"    = c("Actual Introvert", "Actual Extrovert")
+  )
+)
+
+kable(
+  cm_legend,
+  caption = "Schemat macierzy pomyłek (klasyfikacja binarna)",
+  align = "c"
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "condensed"),
+    full_width = FALSE
+  )
+
+
+cm_simple <- function(pred, obs, title) {
+  
+  cm <- confusionMatrix(pred, obs, positive = "Extrovert")
+  
+  kable(
+    cm$table,
+    caption = title,
+    align = "c"
+  ) %>%
+    kable_styling(
+      bootstrap_options = c("striped", "condensed"),
+      full_width = FALSE
+    )
+}
+
+
+cm_simple(train_pred_tree, train_data1$Personality, "Drzewo – Train")
+cm_simple(test_pred_tree,  test_data1$Personality, "Drzewo – Test")
+
+cm_simple(train_pred_rf, train_data2$Personality, "Random Forest – Train")
+cm_simple(test_pred_rf,  test_data2$Personality, "Random Forest – Test")
+
+cm_simple(train_pred_knn, train_knn$Personality, "KNN – Train")
+cm_simple(test_pred_knn,  test_knn$Personality, "KNN – Test")
+
+cm_simple(train_pred_svm, train_svm$Personality, "SVM – Train")
+cm_simple(test_pred_svm,  test_svm$Personality, "SVM – Test")
+
+```
+
+### Tabela
+
+```{r, comment="  ", results='asis', fig.width=8, fig.align='center'}
+
+get_cm_metrics <- function(pred, obs, model_name, dataset_name) {
+  
+  cm <- confusionMatrix(pred, obs, positive = "Extrovert")
+  
+  data.frame(
+    Model = model_name,
+    Dataset = dataset_name,
+    Accuracy = as.numeric(cm$overall["Accuracy"]),
+    Sensitivity = as.numeric(cm$byClass["Sensitivity"]),
+    Specificity = as.numeric(cm$byClass["Specificity"])
+  )
+}
+
+cm_results <- bind_rows(
+  
+  get_cm_metrics(train_pred_tree, train_data1$Personality, "Decision Tree", "Train"),
+  get_cm_metrics(test_pred_tree,  test_data1$Personality,  "Decision Tree", "Test"),
+  
+  get_cm_metrics(train_pred_rf, train_data2$Personality, "Random Forest", "Train"),
+  get_cm_metrics(test_pred_rf,  test_data2$Personality,  "Random Forest", "Test"),
+  
+  get_cm_metrics(train_pred_knn, train_knn$Personality, "KNN", "Train"),
+  get_cm_metrics(test_pred_knn,  test_knn$Personality,  "KNN", "Test"),
+  
+  get_cm_metrics(train_pred_svm, train_svm$Personality, "SVM", "Train"),
+  get_cm_metrics(test_pred_svm,  test_svm$Personality,  "SVM", "Test")
+)
+
+
+kable(
+  cm_results,
+  digits = 3,
+  caption = "Porównanie metryk na zbiorach treningowych i testowych"
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+
+```
+
+Z porównania macierzy pomyłek oraz z tabeli rezultatów predykcji wykonanych za pomocą najlepszych modeli na zbiorach treningowych i testowych wynika ponownie, że wszystkie z czterech zastosowanych algorytmów świetnie dopasowują się do danych, ale także dobrze generalizują, gdyż wyniki są równie wysokie w treningu jak i w teście i nie można nigdzie stwierdzić widocznego przeuczenia. Zaskakująco dobrze - lepiej od innych - na danych testowych poradziło sobie *Drzewo Decyzyjne*, a obiecujący wcześniej model *SVM* wypadł na teście nieco gorzej od reszty. *KNN* i *Decision Tree*, w odróżnieniu od dwóch pozostałych, zdobyły lepsze wyniki na teście na nieznanych sobie obserwacjach, niż na wcześniej znanych. Jednak wszystkie te różnice między predykcjami na obu zbiorach są nieznaczne.
+
+Jeśliby powyższe wyniki uznać w zaokrągleniu za takie same, to najlepszym wyborem modelu klasyfikacyjnego będzie ten najprostszy i najszybszy. Za takowy można z pewnością uznać *Decision Tree*. Jeśli jednak, odwołując się do porównania modeli w procesie walidacji krzyżowej, poszukiwany jest stabilniejszy model, osiągający częściej wyniki lepsze od innych, można wtedy zdecydować się na *Random Forest*.
+
+
+<br/>
+<br/>
+
+# Ważność zmiennych 
+
+Wizualizację i analizę ważności zmiennych przeprowadzono dla modeli opartych na drzewach decyzyjnych, dla których to istnieje największy sens zwrócenia uwagi na ten aspekt. Modele KNN oraz SVM z nieliniowym kernelem bazują na odległościach między obserwacjami, a nie przypisują wprost wag pojedynczym zmiennym, więc analiza dla nich została pominięta. Przed przystąpieniem do interpretacji wykresów pamiętać trzeba, iż ważność zmiennych informuje, jak bardzo przyczyniły się do poprawy jakości modelu, a nie o samych ich istotnościach statystycznych.
+
+```{r, comment="  ", results='asis', fig.width=7, fig.align='center'}
+
+plot(varImp(model_tree), main = "Ważność zmiennych – Drzewo Decyzyjne")
+plot(varImp(model_rf),   main = "Ważność zmiennych – Las losowy")
+
+```
+
+W drzewie decyzyjnym ważność to suma spadków nieczystości (np. Gini) w podziałach, w których zmienna została użyta. Zmienne niewykorzystane w żadnym podziale mają ważność równą zero. Drzewo wybiera tylko te zmienne, które w danym momencie dają największą poprawę jakości podziału, dlatego kilka cech może całkowicie zdominować model, a niektóre nie zostać wcale wykorzystane. Za to w lesie ważność jest uśredniana po wielu drzewach budowanych na losowych podpróbkach danych i zmiennych, co daje nieco bardziej „rozłożone” wyniki.
+
+Najbardziej w oczy rzuca się to, że predyktor *Friends_circle_size* wydaje się mieć zerową ważność w obu modelach, mimo że w EDA wyglądał na istotny. Może to być wynikiem tego, że był redundantny, czyli nie wnosił on dodatkowej informacji ponad inne predyktory, gdyż np. był silnie skorelowany z innymi lub nie dawał wyraźnych progów decyzyjnych, które powodowałyby jakościowo mocniejsze podziały od innych.
+
+
+<br/>
+<br/>
+
+# Interpretacja wyników wybranego modelu
+
+Modelem wybranym do częściowej analizy interpretacji globalnej i lokalnej jest *Las Losowy*. W ramach spojrzenia z globalnego punktu widzenia na uśrednione wpływy zmiennych na predykcję zbudowane zostaną wykresy PDP wraz z PCP dla dwóch zmiennych numerycznych oraz PDP słupkowy dla kategorycznej, natomiast w ramach punktu widzenia wpływu zmiennych na predykcję klasy jednej wybranej obserwacji utworzony zostanie wykres SHAP.
+
+<br/>
+
+## PDP
+
+Ogólną ideą leżącą u podstaw konstrukcji profili PD jest pokazanie, jak wartość oczekiwana predykcji modelu zachowuje się jako funkcja wybranej zmiennej objaśniającej. W praktyce, linia PDP pokazuje średni wpływ jednej zmiennej na prawdopodobieństwo bycia ekstrawertykiem, który jest uogólnieniem po wszystkich obserwacjach. Szare linie - profile CP - to predykcje dla konkretnych pojedynczych obserwacji, przy zmianie tylko badanej zmiennej oraz "zamrożeniu" pozostałych cech. Należy także pamiętać, że część zmiennych objaśniających jest ze sobą istotnie skorelowana, zatem może się okazać, że informacje niesione przez jedne zmienne są w dużej mierze redundantne i już pośrednio uwzględnione przez inne, silnie powiązane cechy.
+
+### Explainer
+
+```{r, comment="  ", results='asis', results='hide', fig.align='center'}
+
+explainer_rf <- explain(
+  model = model_rf,
+  data = train_data2%>%select(-Personality),
+  y = train_data2$Personality,
+  type = "classification",
+  label = "Random Forest"
+)
+
+```
+
+<br/>
+
+```{r, comment="  ", results='asis', fig.width=9, fig.height=5, fig.align='center'}
+
+pdp_time <- model_profile(
+  explainer = explainer_rf,
+  variables = "Time_spent_Alone",
+  type = "partial"
+)
+
+plot(pdp_time) +
+  ggtitle("PDP: wpływ Time_spent_Alone na P(Y=Extrovert)") 
+  
+plot(pdp_time, geom = "profiles") + 
+    ggtitle("PCP i PDP: wpływ Time_spent_Alone na P(Y=Extrovert)") 
+
+```
+
+Wykres częściowej zależności dla zmiennej *Time_spent_Alone* pokazuje, że wraz ze wzrostem jej wartości maleje przewidywane przez model średnie prawdopodobieństwo przynależności do klasy *Extrovert*. Zależność ta ma charakter nieliniowy. Na pierwszym rysunku dobrze widoczne jest, że w pewnym momencie (wartości cechy 3-5) obserwowany jest gwałtowny spadek funkcji, jednak drugi rysunek uświadamia, że nie są to aż tak wielkie zmiany. Analiza wykresów indywidualnych profili predykcji (PCP) wskazuje, że wpływ tej zmiennej jest całkiem spójny w całej populacji i prawdopodobnie istnieje pewna granica w wartościach zmiennej powodująca nagłe zmniejszenie wartości predykcji. Widoczne dwie grupy szarych krzywych PCP, na górze i na dole wykresu, odpowiadają obserwacjom, które model przypisuje z dużą pewnością do jednej z klas, ale niezależnie od wartości badanej tutaj zmiennej.
+
+Generalnie, zmienna *Time_spent_Alone* nie ma bardzo silnego, samodzielnego wpływu na decyzję modelu, lecz pełni raczej rolę zmiennej wspierającej, której efekt zapewne ujawnia się w połączeniu z innymi predyktorami. Mimo niewielkiej skali wpływu, zależność jest w miarę stabilna i spójna, o czym świadczą podobne kształty krzywych PCP i PDP.
+
+<br/>
+
+```{r, comment="  ", results='asis', fig.width=9, fig.height=5, fig.align='center'}
+
+pdp_social <- model_profile(
+  explainer = explainer_rf,
+  variables = "Social_event_attendance",
+  type = "partial"
+)
+
+
+plot(pdp_social) +
+  ggtitle("PDP: wpływ Social_event_attendance na P(Extrovert)") 
+  
+plot(pdp_social, geom = "profiles") + 
+    ggtitle("PCP i PDP: wpływ Social_event_attendance na P(Extrovert)") 
+
+```
+
+Przypadek zmiennej *Social_event_attendance* jest bardzo podobny do poprzedniego, lecz monotonicznie odwrotny. Wykres PDP wskazuje na dodatnią zależność pomiędzy wartością badanej cechy a przewidywanym prawdopodobieństwem przynależności do klasy *Extrovert*, lecz (tak samo jak powyżej), wpływ ten na pierwszym rysunku wydaje się być bardziej znaczący, ale dopiero w pełnej skali dobrze widać, iż również nie jest raczej dominujący (zmiana "probability" na przestrzeni wszystkich wartości cechy tylko o ok. 0.15). 
+
+Zatem ponownie można przypuszczać, że zmienna ta nie ma samodzielnego wpływu na decyzję modelu, a zapewne jakaś inna cecha powoduje kumulowanie się profili CP w dwóch przeciwnych miejscach wykresu prawdopodobieństwa. Mimo wszystko, prawdziwe będzie stwierdzenie, że z punktu widzenia predykcji za pomocą modelu *Random Forest*, wyższe prawdopodobieństwo ekstrawersji przypisywane jest wyższym wartościom zmiennej *Social_event_attendance*.
+
+<br/>
+
+```{r, comment="  ", results='asis', fig.width=9, fig.height=5, fig.align='center'}
+
+pdp_drained <- model_profile(
+  explainer = explainer_rf,
+  variables = "Drained_after_socializing",
+  variable_type = "categorical"
+)
+
+plot(pdp_drained) +
+  ggtitle("PDP: wpływ Drained_after_socializing na P(Extrovert)") 
+
+```
+
+Wykres PDP dla zmiennej kategorycznej *Drained_after_socializing* przedstawia średnie przewidywane przez model prawdopodobieństwo bycia ekstrawertykiem dla poszczególnych poziomów tej cechy. Różnica między ich wysokością jest bardzo duża (ok. 0.4), co jednoznacznie świadczy o fakcie, że cecha ta ma silny wpływ na predykcję modelu. Tutaj występująca wartość "Yes" znacznie zwiększa prawdopodobieństwo przypisania danej jednostce klasy *Extrovert* przez model *Random Forest*. Jednym słowem osoby odczuwające zmęczenie po kontaktach społecznych są klasyfikowane przez model jako ekstrawertycy z istotnie wyższym prawdopodobieństwem niż osoby, które takiego zmęczenia nie odczuwają. 
+
+W dodatku, to ta cecha bardzo prawdopodobnie jest kluczową bądź jedną z kluczowych zmiennych odpowiedzialnych za obserwowane wcześniej podziały profili PCP na dwie wyraźne grupy, mieszczące się wysoko (ok. 0.8–1.0) i nisko (ok. 0.0-0.2). 
+
+<br/>
+<br/>
+
+## SHAP
+
+Wykres SHAP prezentuje lokalne wyjaśnienie predykcji modelu Random Forest dla jednej obserwacji. Na osi X widnieje skala wkładu danej zmiennej do predykcji. W niniejszym zbiorze danych, gdzie występują korelacje między zmiennymi objaśniającymi, częstą sytuacją będzie taka, gdzie wszystkie atrybuty będą w pewien sposób jednoznacznie wskazywać na posiadanie introwertycznego lub ekstrawertycznego typu osobowości. Zapewne z trudem trzeba by szukać osoby, którą cechuje przykładowo bardzo duża ilość czasu spędzonego w samotności a zarazem znaczna częstość wychodzenia z domu lub liczne grono znajomych. Z tego względu, wykresy mogą okazać się "jednokolorowe" dla pojedynczej jednostki.
+
+```{r, comment="  ", results='asis', fig.width=9, fig.height=5, fig.align='center'}
+
+shap <- predict_parts(explainer = explainer_rf, 
+                      new_observation = train_data2[3,], 
+                      type = "shap")
+plot(shap)
+
+```
+
+Powyższy wykres SHAP określa stan dla konkretnie trzeciej obserwacji ze zbioru treningowego. Z diagramu wynika, iż najważniejszą zmienną dla modelu *Random Forest* w procesie predykcji jest *Drained_after_socializing*, a więc fakt, że osoba nie czuje się wyczerpana po kontaktach społecznych już bardzo silnie zwiększa prawdopodobieństwo klasy *Extrovert* zmiennej zależnej. Drugą w skali ważności predykcyjnej jest w tym przypadku cecha *Time_spent_alone*. Osiąga ona wartość umiarkowanie-niską, ale już z pewnością nie na tyle dużą, by budzić wątpliwości modelu, czy osoba nie jest introwertykiem. Każda z kolejnych (niżej położonych na osi Y) zmiennych jest można powiedzieć stymulantą w tym kontekście, to znaczy im większa wartość każdej z nich (kolejno: częstości wychodzenia z domu, brania udziału w wydarzeniach społecznych, aktywności w mediach społecznościowych oraz liczności grona znajomych), tym większe prawdopodobieństwo predykcji klasy *Extrovert*. 
+
+Na wykresie można zauważyć również boxploty przedstawiające rozkład lokalnych wartości SHAP dla każdej zmiennej, czyli pokazujące z jaką zmiennością dana cecha wpływa na predykcję modelu dla tej konkretnej obserwacji. Jego znaczna szerokość, jak dla *Social_event_attendance* czy *Time_spent_alone*, świadczy o niestabilności i zależności ich wpływu od innych cech. Najważniejszym wnioskiem, potwierdzającym przypuszczenia przewijające się uprzednio przez całe sprawozdanie, jest fakt bardzo silnej i równie mocno stablinej zmiennej *Drained_after_socializing* w kontekście wpływu na predykcję klasy zmiennej objaśnianej. Cecha ta konsekwentnie determinuje wartość targetu, prawie niezależnie od reszty.
+
+<br/>
+<br/>
+
+# Wnioski końcowe
+
+Niniejsze opracowanie pozwala na podsumowanie całego przebiegu badania w następujący sposób:
+
+ - Dla tak prostego, prawie deterministycznego zbioru danych, odpowiednie dostrojenie siatek parametrów modeli oraz wybór najlepszych modeli pod względem dopasowania AUC-ROC pozwala z pomocą każdego z algorytmów uzyskać bardzo wysokie wyniki (0.9+) bez wyraźnych oznak przetrenowania.
+ 
+ - W przypadku uzyskania podobnych lub identycznych miar jakości dla wszystkich modeli, najlepszym wyborem jest ten najprostszy i najszybszy - tutaj po wykonaniu predykcji na zbiorach treningowych i testowych okazało się, że najłatwiejsze w implementacji i interpretacji *Drzewo Decyzyjne* wypadło wręcz minimalnie lepiej od konkurencji.
+ 
+ - Sugerując się porównaniem jakości predykcji uzyskanym w procesie walidacji krzyżowej, można jednak dokonać innego wyboru z uwagi na stabilność lub wysokość średnich/median metryk - tam najlepiej wypadł model *SVM* i *Random Forest*.
+
+ - *KNN* wydaje się być najbardziej "średnim" modelem zarówno w rezultatach procesu walidacji krzyżowej, jak i predykcji końcowych, lecz (pomijając przygotowanie danych) również cechuje go prostota działania.
+
+- Cechą dominującą większość predykcji okazała się być zmienna kategoryczna informująca o wyczerpaniu po spotkaniach społecznych. Nie spowodowało to mimo wszystko, że reszta zmiennych okazała się być całkiem bezużyteczna, o czym świadczyć mogą wykresy ważności zmiennych w modelach oraz analizy PDP (razem z PCP) oraz SHAP.
+
+
+
